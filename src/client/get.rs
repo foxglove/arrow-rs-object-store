@@ -146,6 +146,9 @@ enum GetResultError {
     #[error("Content-Type header contained non UTF-8 characters")]
     InvalidContentType { source: ToStrError },
 
+    #[error("Storage class header contained non UTF-8 characters")]
+    InvalidStorageClass { source: ToStrError },
+
     #[error("Metadata value for \"{key:?}\" contained non UTF-8 characters")]
     InvalidMetadata { key: String },
 
@@ -391,6 +394,15 @@ fn get_attributes(
         })
     );
 
+    if let Some(header) = cfg.storage_class_header {
+        if let Some(value) = headers.get(header) {
+            let value = value
+                .to_str()
+                .map_err(|source| GetResultError::InvalidStorageClass { source })?;
+            attributes.insert(Attribute::StorageClass, value.to_string().into());
+        }
+    }
+
     // Add attributes that match the user-defined metadata prefix (e.g. x-amz-meta-)
     if let Some(prefix) = cfg.user_defined_metadata_prefix {
         for (key, val) in headers {
@@ -447,6 +459,7 @@ mod tests {
         last_modified_required: false,
         version_header: None,
         user_defined_metadata_prefix: Some("x-test-meta-"),
+        storage_class_header: Some("x-test-storage-class"),
     };
 
     #[tokio::test]
@@ -513,13 +526,20 @@ mod tests {
             12,
             StatusCode::OK,
             None,
-            Some(vec![("x-test-meta-foo", "bar")]),
+            Some(vec![
+                ("x-test-meta-foo", "bar"),
+                ("x-test-storage-class", "NEARLINE"),
+            ]),
         );
 
         let attributes = get_attributes(CFG, &resp.headers).unwrap();
         assert_eq!(
             attributes.get(&Attribute::Metadata("foo".into())),
             Some(&"bar".into())
+        );
+        assert_eq!(
+            attributes.get(&Attribute::StorageClass),
+            Some(&"NEARLINE".into())
         );
     }
 }

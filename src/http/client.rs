@@ -361,6 +361,7 @@ impl GetClient for Client {
         last_modified_required: false,
         version_header: None,
         user_defined_metadata_prefix: None,
+        storage_class_header: None,
     };
 
     fn retry_config(&self) -> &RetryConfig {
