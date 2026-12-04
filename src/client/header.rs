@@ -41,6 +41,11 @@ pub(crate) struct HeaderConfig {
 
     /// The user defined metadata prefix if any
     pub user_defined_metadata_prefix: Option<&'static str>,
+
+    /// The storage class header name if any, returned as [`Attribute::StorageClass`]
+    ///
+    /// [`Attribute::StorageClass`]: crate::Attribute::StorageClass
+    pub storage_class_header: Option<&'static str>,
 }
 
 #[derive(Debug, thiserror::Error)]

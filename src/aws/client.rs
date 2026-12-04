@@ -954,6 +954,7 @@ impl GetClient for S3Client {
         last_modified_required: false,
         version_header: Some(VERSION_HEADER),
         user_defined_metadata_prefix: Some(USER_DEFINED_METADATA_HEADER_PREFIX),
+        storage_class_header: Some(STORAGE_CLASS),
     };
 
     fn retry_config(&self) -> &RetryConfig {

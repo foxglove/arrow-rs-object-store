@@ -864,6 +864,7 @@ impl GetClient for GoogleCloudStorageClient {
         last_modified_required: true,
         version_header: Some(VERSION_HEADER),
         user_defined_metadata_prefix: Some(USER_DEFINED_METADATA_HEADER_PREFIX),
+        storage_class_header: Some(STORAGE_CLASS),
     };
 
     fn retry_config(&self) -> &RetryConfig {
