@@ -40,12 +40,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::CopyOptions;
 use crate::client::{CredentialProvider, crypto_provider};
-use crate::gcp::credential::GCSAuthorizer;
+use crate::gcp::credential::{DEFAULT_GCS_BASE_URL, GCSAuthorizer};
 use crate::retry::{MultipartRetry, RetryPolicy};
 use crate::signer::{SignedUrlOptions, Signer};
 use crate::util::validate_signed_url_extras;
+use crate::{CopyMode, CopyOptions, RenameOptions, RenameTargetMode};
 use crate::{
     GetOptions, GetResult, ListResult, MultipartId, MultipartUpload, ObjectMeta, ObjectStore,
     PutMultipartOptions, PutOptions, PutPayload, PutResult, Result, UploadPart, multipart::PartId,
@@ -253,6 +253,33 @@ impl ObjectStore for GoogleCloudStorage {
 
         self.client.copy_request(from, to, mode).await
     }
+
+    /// Move an object with the JSON API's `objects.move`, which does not leave a soft-deleted
+    /// copy of the source object behind.
+    ///
+    /// GCS emulators don't implement `objects.move`, so against any endpoint other than
+    /// Google's this copies the object and then deletes the source.
+    ///
+    /// The move is not idempotent, but a request that fails with a 5xx, 429 or 408 is still
+    /// retried. If the first attempt moved the object, the retry fails with
+    /// [`crate::Error::NotFound`] for the source even though the move succeeded.
+    async fn rename_opts(&self, from: &Path, to: &Path, options: RenameOptions) -> Result<()> {
+        let RenameOptions {
+            target_mode,
+            extensions: _,
+        } = options;
+
+        if self.client.config().base_url == DEFAULT_GCS_BASE_URL {
+            return self.client.move_request(from, to, target_mode).await;
+        }
+
+        let copy_mode = match target_mode {
+            RenameTargetMode::Overwrite => CopyMode::Overwrite,
+            RenameTargetMode::Create => CopyMode::Create,
+        };
+        self.client.copy_request(from, to, copy_mode).await?;
+        self.client.delete_request(from).await
+    }
 }
 
 #[async_trait]
@@ -423,8 +450,6 @@ impl PaginatedListStore for GoogleCloudStorage {
 
 #[cfg(test)]
 mod test {
-    use credential::DEFAULT_GCS_BASE_URL;
-
     use crate::ObjectStoreExt;
     use crate::integration::*;
     use crate::tests::*;
@@ -452,6 +477,9 @@ mod test {
             // Fake GCS server doesn't currently honor ifGenerationMatch
             // https://github.com/fsouza/fake-gcs-server/issues/994
             copy_if_not_exists(&integration).await;
+            // Renames use objects.move only against real GCS
+            copy_rename_nonexistent_object(&integration).await;
+            rename_if_not_exists(&integration).await;
             // Fake GCS server does not yet implement XML Multipart uploads
             // https://github.com/fsouza/fake-gcs-server/issues/852
             stream_get(&integration).await;
