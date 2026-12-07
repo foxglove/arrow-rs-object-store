@@ -985,6 +985,38 @@ pub async fn copy_if_not_exists(storage: &DynObjectStore) {
     storage.delete(&path2).await.unwrap();
 }
 
+/// Tests rename if not exists
+pub async fn rename_if_not_exists(storage: &DynObjectStore) {
+    let path1 = Path::from("test1");
+    let path2 = Path::from("not_exists_nested/test2");
+    let contents1 = Bytes::from("cats");
+    let contents2 = Bytes::from("dogs");
+
+    // rename_if_not_exists() errors if destination already exists, leaving both objects
+    storage.put(&path1, contents1.clone().into()).await.unwrap();
+    storage.put(&path2, contents2.clone().into()).await.unwrap();
+    let result = storage.rename_if_not_exists(&path1, &path2).await;
+    assert!(matches!(
+        result.unwrap_err(),
+        crate::Error::AlreadyExists { .. }
+    ));
+    let contents = storage.get(&path1).await.unwrap().bytes().await.unwrap();
+    assert_eq!(&contents, &contents1);
+    let contents = storage.get(&path2).await.unwrap().bytes().await.unwrap();
+    assert_eq!(&contents, &contents2);
+
+    // rename_if_not_exists() moves contents and deletes the original
+    storage.delete(&path2).await.unwrap();
+    storage.rename_if_not_exists(&path1, &path2).await.unwrap();
+    let new_contents = storage.get(&path2).await.unwrap().bytes().await.unwrap();
+    assert_eq!(&new_contents, &contents1);
+    let result = storage.get(&path1).await;
+    assert!(matches!(result.unwrap_err(), crate::Error::NotFound { .. }));
+
+    // Clean up
+    storage.delete(&path2).await.unwrap();
+}
+
 /// Tests copy and renaming behaviour of non-existent objects
 pub async fn copy_rename_nonexistent_object(storage: &DynObjectStore) {
     // Create empty source object

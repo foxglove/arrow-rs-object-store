@@ -33,7 +33,7 @@ use crate::path::Path;
 use crate::util::hex_encode;
 use crate::{
     Attribute, Attributes, ClientOptions, CopyMode, GetOptions, MultipartId, PutMode,
-    PutMultipartOptions, PutOptions, PutPayload, PutResult, Result, RetryConfig,
+    PutMultipartOptions, PutOptions, PutPayload, PutResult, RenameTargetMode, Result, RetryConfig,
 };
 use async_trait::async_trait;
 use base64::Engine;
@@ -854,6 +854,52 @@ impl GoogleCloudStorageClient {
 
         Ok(())
     }
+
+    /// Perform a move request <https://cloud.google.com/storage/docs/json_api/v1/objects/move>
+    ///
+    /// Unlike a copy followed by a delete, a move does not leave a soft-deleted copy of the
+    /// source object behind.
+    pub(crate) async fn move_request(
+        &self,
+        from: &Path,
+        to: &Path,
+        mode: RenameTargetMode,
+    ) -> Result<()> {
+        let credential = self.get_credential().await?;
+        let url = format!(
+            "{}/storage/v1/b/{}/o/{}/moveTo/o/{}",
+            self.config.base_url,
+            self.bucket_name_encoded,
+            utf8_percent_encode(from.as_ref(), NON_ALPHANUMERIC),
+            utf8_percent_encode(to.as_ref(), NON_ALPHANUMERIC),
+        );
+
+        let mut builder = self.client.request(Method::POST, url);
+        if mode == RenameTargetMode::Create {
+            builder = builder.query(&[("ifGenerationMatch", "0")]);
+        }
+
+        builder
+            .with_bearer_auth(credential.as_deref())
+            // Needed if reqwest is compiled with native-tls instead of rustls-tls
+            // See https://github.com/apache/arrow-rs/pull/3921
+            .header(CONTENT_LENGTH, 0)
+            .retryable(&self.config.retry_config)
+            .idempotent(false)
+            .send()
+            .await
+            .map_err(|err| match (mode, err.status()) {
+                (RenameTargetMode::Create, Some(StatusCode::PRECONDITION_FAILED)) => {
+                    crate::Error::AlreadyExists {
+                        source: Box::new(err),
+                        path: to.to_string(),
+                    }
+                }
+                _ => err.error(STORE, from.to_string()),
+            })?;
+
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -1190,6 +1236,66 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(err, crate::Error::NotFound { .. }), "{err}");
+        mock.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn move_request_targets_json_move_endpoint() {
+        let mock = MockServer::new().await;
+        mock.push_fn(|req| {
+            assert_eq!(req.method(), Method::POST);
+            assert_eq!(
+                req.uri().path(),
+                "/storage/v1/b/bucket/o/a%2Fb%20%26%20c/moveTo/o/d%2Fe"
+            );
+            assert_eq!(req.uri().query(), None);
+            Response::new(String::new())
+        });
+        mock.push_fn(|req| {
+            assert_eq!(req.uri().query(), Some("ifGenerationMatch=0"));
+            Response::new(String::new())
+        });
+
+        let store = mock_store(&mock);
+        let (from, to) = (Path::from("a/b & c"), Path::from("d/e"));
+        for mode in [RenameTargetMode::Overwrite, RenameTargetMode::Create] {
+            store.client.move_request(&from, &to, mode).await.unwrap();
+        }
+        mock.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn move_request_maps_errors() {
+        let mock = MockServer::new().await;
+        for status in [StatusCode::PRECONDITION_FAILED, StatusCode::NOT_FOUND] {
+            mock.push(
+                Response::builder()
+                    .status(status)
+                    .body(String::new())
+                    .unwrap(),
+            );
+        }
+
+        let store = mock_store(&mock);
+        let (from, to) = (Path::from("a/b & c"), Path::from("d/e"));
+        let err = store
+            .client
+            .move_request(&from, &to, RenameTargetMode::Create)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, crate::Error::AlreadyExists { ref path, .. } if path == "d/e"),
+            "{err}"
+        );
+        let err = store
+            .client
+            .move_request(&from, &to, RenameTargetMode::Overwrite)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, crate::Error::NotFound { ref path, .. } if path == "a/b & c"),
+            "{err}"
+        );
         mock.shutdown().await;
     }
 
